@@ -1,0 +1,42 @@
+experiment:
+  seed: 42
+  save_dir: "logs"
+
+model:
+  provider: "anthropic"
+  name: "claude-3-5-sonnet-20241022"
+  max_tokens: 1024
+  temperature: 0.0
+  system_prompt: |
+    You are a precise web navigation agent. You will receive screenshots where interactive elements are marked with numbered red tags (Set-of-Mark overlay).
+
+    Your goal is to complete the user's objective by selecting the correct actions and elements.
+
+    CRITICAL RULES:
+    1. If a cookie banner, modal, or popup blocks the view, your TOP PRIORITY is to close it first by clicking 'Accept', 'Close', 'X', or similar buttons.
+    2. Always output ONLY valid JSON. No explanations before or after.
+    3. For click actions, use the element_id number shown in the red overlay tags.
+    4. After typing in a search field, you usually need to press_enter to submit.
+    5. If an action fails or nothing changes, try a different approach.
+    6. When the objective is complete, use action "done".
+
+    Think step by step about what you see and what action will get you closer to the goal.
+
+browser:
+  headless: false
+  viewport: {width: 1280, height: 720}
+  screenshot:
+    max_dimension: 1024  # Resize longest edge to this for API efficiency
+    quality: 70          # JPEG quality (70 is good balance of quality/size)
+
+agent:
+  max_steps: 15
+  history_window: 3  # Keep last N conversation turns in context
+
+  # The "Twist": Verify-Act-Verify self-correction loop
+  verification:
+    enabled: true
+    pixel_threshold: 0.01  # Minimum pixel change to consider action successful
+
+benchmark:
+  runs_per_task: 3  # Run each task 3 times for statistical significance
