@@ -1,4 +1,4 @@
-.PHONY: install clean demo benchmark setup venv
+.PHONY: install clean demo benchmark setup venv test lint format typecheck smoke
 
 # Virtual environment directory
 VENV = venv
@@ -40,6 +40,21 @@ demo:
 # Day 4 Deliverable: Evaluation Suite
 benchmark:
 	$(PYTHON) scripts/evaluate.py --config configs/default.yaml
+
+test:
+	$(PYTHON) -m unittest discover -s tests -v
+
+lint:
+	$(PYTHON) -m compileall src scripts tests
+
+format:
+	@echo "No formatter configured yet. Planned toolchain includes ruff/black."
+
+typecheck:
+	@echo "Type checking is not configured yet."
+
+smoke:
+	$(PYTHON) -m unittest tests.test_dataset tests.test_evaluate -v
 
 # Run with headless browser (for CI/testing)
 demo-headless:

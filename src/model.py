@@ -1,9 +1,9 @@
-import os
 import json
+import os
 import time
-import asyncio
+from typing import Any, Dict, List, Tuple
+
 import anthropic
-from typing import Dict, Any, List, Tuple
 
 # Claude pricing per 1M tokens (as of 2024)
 PRICING = {
@@ -14,9 +14,20 @@ PRICING = {
     "claude-3-haiku-20240307": {"input": 0.25, "output": 1.25},
 }
 
-# Retry configuration
+ALLOWED_ACTIONS = {
+    "click",
+    "type",
+    "press_enter",
+    "scroll_down",
+    "scroll_up",
+    "wait",
+    "back",
+    "navigate",
+    "done",
+}
+
 MAX_RETRIES = 3
-RETRY_DELAY_BASE = 2.0  # seconds
+RETRY_DELAY_BASE = 2.0
 EXPONENTIAL_BACKOFF = True
 
 
@@ -27,7 +38,7 @@ class RateLimiter:
         self.min_interval = 1.0 / requests_per_second
         self.last_request_time = 0.0
 
-    def wait_if_needed(self):
+    def wait_if_needed(self) -> None:
         """Wait if necessary to maintain rate limit."""
         elapsed = time.time() - self.last_request_time
         if elapsed < self.min_interval:
@@ -46,6 +57,7 @@ class VLMClient:
         self.model_name = config["model"]["name"]
         self.system_prompt = config["model"]["system_prompt"]
         self.max_tokens = config["model"]["max_tokens"]
+        self.temperature = config["model"].get("temperature", 0.0)
         self.total_input_tokens = 0
         self.total_output_tokens = 0
         self.total_cost = 0.0
@@ -58,52 +70,46 @@ class VLMClient:
         output_cost = (output_tokens / 1_000_000) * pricing["output"]
         return input_cost + output_cost
 
-    def _make_api_request(self, messages: List[Dict]) -> anthropic.types.Message:
+    def _make_api_request(self, messages: List[Dict[str, Any]]) -> anthropic.types.Message:
         """Make API request with retry logic."""
         self.rate_limiter.wait_if_needed()
 
         last_exception = None
-        raw_text = ""
 
         for attempt in range(MAX_RETRIES):
             try:
-                response = self.client.messages.create(
+                return self.client.messages.create(
                     model=self.model_name,
                     max_tokens=self.max_tokens,
-                    temperature=0.0,
+                    temperature=self.temperature,
                     system=self.system_prompt,
                     messages=messages,
                 )
-                return response
-
-            except anthropic.RateLimitError as e:
-                last_exception = e
+            except anthropic.RateLimitError as exc:
+                last_exception = exc
                 if attempt < MAX_RETRIES - 1:
                     delay = (
-                        RETRY_DELAY_BASE * (2**attempt)
+                        RETRY_DELAY_BASE * (2 ** attempt)
                         if EXPONENTIAL_BACKOFF
                         else RETRY_DELAY_BASE
                     )
                     time.sleep(delay)
                 continue
-
-            except anthropic.APIConnectionError as e:
-                last_exception = e
+            except anthropic.APIConnectionError as exc:
+                last_exception = exc
                 if attempt < MAX_RETRIES - 1:
                     delay = (
-                        RETRY_DELAY_BASE * (2**attempt)
+                        RETRY_DELAY_BASE * (2 ** attempt)
                         if EXPONENTIAL_BACKOFF
                         else RETRY_DELAY_BASE
                     )
                     time.sleep(delay)
                 continue
-
-            except anthropic.APIStatusError as e:
-                last_exception = e
-                # Only retry on 5xx errors
-                if e.status_code >= 500 and attempt < MAX_RETRIES - 1:
+            except anthropic.APIStatusError as exc:
+                last_exception = exc
+                if exc.status_code >= 500 and attempt < MAX_RETRIES - 1:
                     delay = (
-                        RETRY_DELAY_BASE * (2**attempt)
+                        RETRY_DELAY_BASE * (2 ** attempt)
                         if EXPONENTIAL_BACKOFF
                         else RETRY_DELAY_BASE
                     )
@@ -112,8 +118,58 @@ class VLMClient:
 
         raise last_exception
 
+    def _extract_json_string(self, raw_text: str) -> str:
+        """Extract the most likely JSON payload from a model response."""
+        json_str = raw_text.strip()
+        if "```json" in json_str:
+            return json_str.split("```json", 1)[1].split("```", 1)[0].strip()
+        if "```" in json_str:
+            return json_str.split("```", 1)[1].split("```", 1)[0].strip()
+        if "{" in json_str and "}" in json_str:
+            start = json_str.find("{")
+            end = json_str.rfind("}") + 1
+            return json_str[start:end]
+        return json_str
+
+    def _normalize_decision(self, parsed: Dict[str, Any]) -> Dict[str, Any]:
+        """Normalize parsed decision payloads into the schema expected by the agent."""
+        action = parsed.get("action", "wait")
+        if not isinstance(action, str):
+            action = "wait"
+        action = action.strip()
+
+        thought = parsed.get("thought", "")
+        if not isinstance(thought, str):
+            thought = str(thought)
+
+        raw_element_id = parsed.get("element_id")
+        element_id = None
+        if raw_element_id not in (None, ""):
+            try:
+                element_id = int(raw_element_id)
+            except (TypeError, ValueError):
+                element_id = None
+
+        text = parsed.get("text", "")
+        if text is None:
+            text = ""
+        elif not isinstance(text, str):
+            text = str(text)
+
+        if action not in ALLOWED_ACTIONS:
+            thought = (
+                f"{thought} Invalid action '{action}' returned by model."
+            ).strip()
+
+        return {
+            "thought": thought,
+            "action": action,
+            "element_id": element_id,
+            "text": text,
+        }
+
     def predict(
-        self, history: List[Dict], b64_img: str, instruction: str
+        self, history: List[Dict[str, Any]], b64_img: str, instruction: str
     ) -> Tuple[Dict[str, Any], float]:
         """
         Sends request to VLM.
@@ -122,7 +178,6 @@ class VLMClient:
         Returns:
             Tuple of (decision dict, cost in USD)
         """
-        # Build the action prompt with all available actions
         action_prompt = """Objective: {instruction}
 
 Analyze the screenshot and decide the next action. Available actions:
@@ -162,7 +217,6 @@ Return ONLY valid JSON in this exact format:
         try:
             response = self._make_api_request(messages)
 
-            # Track token usage
             input_tokens = response.usage.input_tokens
             output_tokens = response.usage.output_tokens
             cost = self._calculate_cost(input_tokens, output_tokens)
@@ -172,43 +226,22 @@ Return ONLY valid JSON in this exact format:
             self.total_cost += cost
 
             raw_text = response.content[0].text
-
-            # Robust JSON Extraction
-            json_str = raw_text.strip()
-
-            # Handle markdown code blocks
-            if "```json" in json_str:
-                json_str = json_str.split("```json")[1].split("```")[0].strip()
-            elif "```" in json_str:
-                json_str = json_str.split("```")[1].split("```")[0].strip()
-            elif "{" in json_str:
-                # Extract JSON object
-                start = json_str.find("{")
-                end = json_str.rfind("}") + 1
-                json_str = json_str[start:end]
-
-            parsed = json.loads(json_str)
-
-            # Normalize the response
-            return {
-                "thought": parsed.get("thought", ""),
-                "action": parsed.get("action", "wait"),
-                "element_id": parsed.get("element_id"),
-                "text": parsed.get("text", ""),
-            }, cost
-
-        except json.JSONDecodeError as e:
+            parsed = json.loads(self._extract_json_string(raw_text))
+            return self._normalize_decision(parsed), cost
+        except json.JSONDecodeError as exc:
             return {
                 "action": "wait",
-                "thought": f"JSON Parse Error: {e}. Raw response: {raw_text[:200] if raw_text else 'N/A'}",
+                "thought": (
+                    f"JSON Parse Error: {exc}. Raw response: "
+                    f"{raw_text[:200] if raw_text else 'N/A'}"
+                ),
                 "element_id": None,
                 "text": "",
             }, 0.0
-
-        except Exception as e:
+        except Exception as exc:
             return {
                 "action": "wait",
-                "thought": f"API Error after {MAX_RETRIES} retries: {e}",
+                "thought": f"API Error after {MAX_RETRIES} retries: {exc}",
                 "element_id": None,
                 "text": "",
             }, 0.0

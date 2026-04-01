@@ -62,3 +62,7 @@ token*
 tmp/
 temp/
 *.tmp
+
+# Local analysis notes
+CODEBASE_UNDERSTANDING.md
+IMPROVEMENT_PLAN.md

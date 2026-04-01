@@ -1,60 +1,88 @@
 import base64
-import logging
-import random
 import io
+import logging
 import os
-import torch
+import random
+
 import numpy as np
+import torch
 from PIL import Image
 
-def seed_everything(seed: int = 42):
-    """Sets the random seed for reproducibility."""
+
+def seed_everything(seed: int = 42) -> None:
+    """Set random seeds for reproducibility."""
     random.seed(seed)
-    os.environ['PYTHONHASHSEED'] = str(seed)
+    os.environ["PYTHONHASHSEED"] = str(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
 
+
+def _has_stream_handler(logger: logging.Logger) -> bool:
+    """Check whether a logger already has a stream handler attached."""
+    return any(
+        isinstance(handler, logging.StreamHandler)
+        and not isinstance(handler, logging.FileHandler)
+        for handler in logger.handlers
+    )
+
+
+def _has_file_handler(logger: logging.Logger, file_path: str) -> bool:
+    """Check whether a logger already writes to the same file."""
+    normalized = os.path.abspath(file_path)
+    return any(
+        isinstance(handler, logging.FileHandler)
+        and getattr(handler, "baseFilename", None) == normalized
+        for handler in logger.handlers
+    )
+
+
 def setup_logger(name: str, log_dir: str = "logs") -> logging.Logger:
-    """Configures a standard logger with console and file handlers."""
+    """Configure a logger with idempotent console and file handlers."""
     os.makedirs(log_dir, exist_ok=True)
-    formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-    
-    handler = logging.StreamHandler()
-    handler.setFormatter(formatter)
-    
+    log_file = os.path.join(log_dir, "run.log")
+    formatter = logging.Formatter(
+        "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+    )
+
     logger = logging.getLogger(name)
     logger.setLevel(logging.INFO)
-    logger.addHandler(handler)
-    
-    file_handler = logging.FileHandler(os.path.join(log_dir, "run.log"))
-    file_handler.setFormatter(formatter)
-    logger.addHandler(file_handler)
-        
+    logger.propagate = False
+
+    if not _has_stream_handler(logger):
+        stream_handler = logging.StreamHandler()
+        stream_handler.setFormatter(formatter)
+        logger.addHandler(stream_handler)
+
+    if not _has_file_handler(logger, log_file):
+        file_handler = logging.FileHandler(log_file)
+        file_handler.setFormatter(formatter)
+        logger.addHandler(file_handler)
+
     return logger
+
 
 def encode_image(image_bytes: bytes, max_dim: int = 1024, quality: int = 70) -> str:
     """
-    Resizes and compresses image to optimize Latency & Token Costs.
-    Returns: Base64 string.
+    Resize and compress image bytes for API efficiency.
+    Returns a base64 string.
     """
-    img = Image.open(io.BytesIO(image_bytes))
-    
-    # Resize Logic
-    if max(img.size) > max_dim:
-        img.thumbnail((max_dim, max_dim))
-        
-    # Compress Logic
-    if img.mode in ("RGBA", "P"):
-        img = img.convert("RGB")
-        
+    image = Image.open(io.BytesIO(image_bytes))
+
+    if max(image.size) > max_dim:
+        image.thumbnail((max_dim, max_dim))
+
+    if image.mode in ("RGBA", "P"):
+        image = image.convert("RGB")
+
     buffer = io.BytesIO()
-    img.save(buffer, format="JPEG", quality=quality)
-    return base64.b64encode(buffer.getvalue()).decode('utf-8')
+    image.save(buffer, format="JPEG", quality=quality)
+    return base64.b64encode(buffer.getvalue()).decode("utf-8")
+
 
 def calculate_pixel_diff(img_a_bytes: bytes, img_b_bytes: bytes) -> float:
-    """Calculates normalized pixel difference (0.0 to 1.0) for Verification."""
+    """Calculate normalized pixel difference (0.0 to 1.0) for verification."""
     if not img_a_bytes or not img_b_bytes:
         return 1.0
 
@@ -71,5 +99,5 @@ def calculate_pixel_diff(img_a_bytes: bytes, img_b_bytes: bytes) -> float:
 def save_screenshot(image_bytes: bytes, filepath: str) -> None:
     """Save screenshot bytes to a file."""
     os.makedirs(os.path.dirname(filepath), exist_ok=True)
-    with open(filepath, 'wb') as f:
-        f.write(image_bytes)
+    with open(filepath, "wb") as file:
+        file.write(image_bytes)

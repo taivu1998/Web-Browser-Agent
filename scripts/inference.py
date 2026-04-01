@@ -50,15 +50,7 @@ class RichAgentLogger:
 
         latest = self.steps[-1]
 
-        # Color based on outcome
-        outcome_colors = {
-            "success": "green",
-            "pending": "yellow",
-            "failed": "red",
-            "hallucination": "red",
-            "ghost_click": "orange3",
-        }
-        color = outcome_colors.get(latest["outcome"], "white")
+        color = get_outcome_color(latest["outcome"])
 
         action_str = f"{latest['action']}"
         if latest["element_id"]:
@@ -87,6 +79,20 @@ class RichAgentLogger:
                 border_style=status_color,
             )
         )
+
+
+def get_outcome_color(outcome: str) -> str:
+    """Map agent outcomes to terminal colors for manual debugging."""
+    outcome_colors = {
+        "success": "green",
+        "pending": "yellow",
+        "failed": "red",
+        "hallucination": "red",
+        "ghost_click": "orange3",
+        "interaction_failed": "red",
+        "invalid_action": "red",
+    }
+    return outcome_colors.get(outcome, "white")
 
 
 async def main():
